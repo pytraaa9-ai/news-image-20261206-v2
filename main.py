@@ -1,84 +1,64 @@
-"""Publish the Make.fun news-image-20261206 v2 entry image.
+#!/usr/bin/env python3
+"""Publish the pre-rendered 1024x1024 entry image.
 
-This is the FULL-DAY v2 edition of Sunday 6 December 2026 (it supersedes
-the partial-day v1): lead = Israel kills Hamas military chief Nafez Sabih;
-second story = Verstappen wins the Abu Dhabi GP finale.
-
-The entry image is committed in this repository as ``entry.png``. This
-program copies it unchanged into the directory named by the
-``MAKEFUN_OUTPUT_DIR`` environment variable (``/output`` when the variable
-is unset), then re-reads the copy and checks it byte-for-byte against the
-source (length and SHA-256) before reporting success. The program is
-fully deterministic: the same committed image always produces the same
-output bytes, with no network access, no timestamps and no randomness.
-
-Running the program twice, into two different output directories, must
-produce two files identical to each other and to the committed image.
+Reads ``entry.png`` sitting next to this script, validates that it is a
+real PNG of the required size and within the 1 MiB limit, then copies its
+exact bytes to ``$MAKEFUN_OUTPUT_DIR/entry.png`` (``/output/entry.png``
+when the variable is unset). Deterministic: the output is always a
+byte-for-byte copy of the validated input.
 """
 
-import hashlib
 import os
+import struct
 import sys
 
-# A PNG file always starts with these eight bytes.
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_BYTES = 1_048_576
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
 
 
-def abort(message):
-    """Print an error message to stderr and exit non-zero."""
+def fail(message):
     print(f"error: {message}", file=sys.stderr)
     sys.exit(1)
-
-
-def read_source(path):
-    """Read the committed image and confirm it really is a PNG."""
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError as exc:
-        abort(f"cannot read {path}: {exc}")
-    if len(data) < len(PNG_MAGIC) or data[: len(PNG_MAGIC)] != PNG_MAGIC:
-        abort(f"{path} does not start with the PNG signature")
-    return data
-
-
-def write_copy(path, data):
-    """Write the bytes out, then re-read and verify them."""
-    try:
-        with open(path, "wb") as handle:
-            handle.write(data)
-    except OSError as exc:
-        abort(f"cannot write {path}: {exc}")
-    try:
-        with open(path, "rb") as handle:
-            written = handle.read()
-    except OSError as exc:
-        abort(f"cannot re-read {path} for verification: {exc}")
-    if len(written) != len(data):
-        abort(
-            f"verification failed: {path} has {len(written)} bytes, "
-            f"expected {len(data)}"
-        )
-    if hashlib.sha256(written).hexdigest() != hashlib.sha256(data).hexdigest():
-        abort(f"verification failed: SHA-256 mismatch for {path}")
-    return written
 
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     source = os.path.join(here, "entry.png")
-    data = read_source(source)
-    digest = hashlib.sha256(data).hexdigest()
+
+    try:
+        with open(source, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        fail(f"cannot read {source}: {exc}")
+
+    if len(data) == 0:
+        fail("entry.png is empty")
+    if len(data) > MAX_BYTES:
+        fail(f"entry.png is {len(data)} bytes, over the {MAX_BYTES} byte limit")
+    if len(data) < 33 or data[:8] != PNG_SIGNATURE:
+        fail("entry.png does not start with the PNG signature")
+
+    # IHDR chunk: length (4 bytes) + type "IHDR" (4 bytes) + width + height.
+    ihdr_len = struct.unpack(">I", data[8:12])[0]
+    if data[12:16] != b"IHDR" or ihdr_len != 13:
+        fail("entry.png has no valid IHDR chunk")
+    width, height = struct.unpack(">II", data[16:24])
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        fail(f"entry.png is {width}x{height}, expected "
+             f"{EXPECTED_WIDTH}x{EXPECTED_HEIGHT}")
 
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    out_path = os.path.join(out_dir, "entry.png")
     try:
         os.makedirs(out_dir, exist_ok=True)
+        with open(out_path, "wb") as fh:
+            fh.write(data)
     except OSError as exc:
-        abort(f"cannot create output directory {out_dir}: {exc}")
+        fail(f"cannot write {out_path}: {exc}")
 
-    destination = os.path.join(out_dir, "entry.png")
-    write_copy(destination, data)
-    print(f"published {destination} ({len(data)} bytes, sha256 {digest})")
+    print(f"wrote {out_path} ({len(data)} bytes, {width}x{height})")
 
 
 if __name__ == "__main__":
